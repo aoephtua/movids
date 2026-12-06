@@ -8,7 +8,7 @@ import { process } from './lib.mjs';
 
 program
     .name('movids')
-    .version('2.4.0', '-v, --version')
+    .version('2.5.0', '-v, --version')
     .option('--instance <name>', 'API instance (legacy, marked)', 'legacy')
     .option('--start-date <yyyymmdd|today|yesterday>', 'start date of records')
     .option('--start-time <hhmm>', 'start time of records')
