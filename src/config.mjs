@@ -6,41 +6,71 @@
  */
 const config = {
     restApi: {
-        baseUrl: 'http://192.168.178.96:8000',
-        endpoints: {
-            motions: {
-                path: 'api/motions',
-                count: 'count',
-                entries: 'data',
-                reverse: true,
-                utc: true,
-                keys: {
-                    date: 'date',
-                    endDate: 'endDate'
-                },
-                snapshots: {
-                    key: 'snapshots',
-                    id: '_id',
-                    name: 'name',
-                    getPath: id => `media/motion/snapshot/${id}`,
-                    ext: 'jpg'
-                },
-                queryParams: {
-                    device: '63f47d4503961d23f1ea98f2'
-                },
-                limit: 0
+        instances: [
+            {
+                name: 'legacy',
+                baseUrl: 'http://192.0.2.10:8000',
+                endpoints: {
+                    motions: {
+                        path: 'api/motions',
+                        count: 'count',
+                        entries: 'data',
+                        reverse: true,
+                        keys: {
+                            date: 'date',
+                            endDate: 'endDate'
+                        },
+                        snapshots: {
+                            key: 'snapshots',
+                            id: '_id',
+                            name: 'name',
+                            getPath: id => `media/motion/snapshot/${id}`,
+                            ext: 'jpg'
+                        },
+                        queryParams: {
+                            device: 'your-device-id'
+                        },
+                        limit: 0
+                    }
+                }
+            },
+            {
+                name: 'marked',
+                baseUrl: 'http://192.0.2.10:8001',
+                endpoints: {
+                    motions: {
+                        path: 'api/motions',
+                        count: 'total',
+                        entries: 'motions',
+                        reverse: false,
+                        beforeMinutes: 2,
+                        afterMinutes: 1,
+                        keys: {
+                            date: 'started_at',
+                            endDate: 'ended_at'
+                        },
+                        queryParams: {
+                            page: 1,
+                            limit: 99,
+                            filter: 'marked',
+                            sort_order: 'asc'
+                        }
+                    }
+                }
             }
-        }
+        ]
     },
     ipcamsd: {
         cameras: [{
-            host: '192.168.178.30',
+            host: '192.0.2.20',
             username: 'admin',
-            password: 'admin'
+            password: 'your-password',
+            firmware: 'reolink'
         }, {
-            host: '192.168.178.31',
+            host: '192.0.2.21',
             username: 'admin',
-            password: 'admin'
+            password: 'your-password',
+            firmware: 'hi3510'
         }],
         minutesIfEndDateIsNull: 3
     },

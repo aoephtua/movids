@@ -1,6 +1,7 @@
 // Copyright (c) 2023, Thorsten A. Weintz. All rights reserved.
 // Licensed under the MIT license. See LICENSE in the project root for license information.
 
+import nodeProcess from 'node:process';
 import fs from 'fs';
 import path from 'path';
 import chalk from 'chalk';
@@ -20,21 +21,16 @@ Ipcamsd.initStdOutput();
 const log = console.log;
 
 /**
- * Destructed values of configuration object.
+ * Configuration values for REST API, cameras and date formats.
  */
-const { restApi: { baseUrl, endpoints }, ipcamsd, format } = config;
+const { restApi, ipcamsd, format } = config;
 
 /**
- * Destructed values of endpoints.
- */
-const { motions } = endpoints;
-
-/**
- * Pads value with leading zeros on the left by length.
- * 
- * @param {string|number} value String with value.
- * @param {number} len Total length of entries for padding.
- * @returns Returns string value with leading zeros.
+ * Pads a value with leading zeros.
+ *
+ * @param {string|number} value Value to pad.
+ * @param {number} len Total number of digits.
+ * @returns {string} Padded value.
  */
 function padWithZeros(value, len) {
     const cnt = (len + '').length;
@@ -43,35 +39,39 @@ function padWithZeros(value, len) {
 }
 
 /**
- * Gets date instance of Moment.js by command line parameters.
- * 
- * @param {date} date Date value of command line.
- * @returns Value of Moment.js or undefined.
+ * Creates a Moment.js date from a command line value.
+ *
+ * @param {string} date Date in YYYYMMDD format or a relative date.
+ * @returns {moment.Moment} Parsed date.
+ * @throws {Error} If the date is missing or invalid.
  */
 function getDate(date) {
-    if (date) {
-        switch (date.toLowerCase()) {
-            case 'today':
-                return moment();
-            case 'yesterday':
-                return moment().subtract(1, 'days');
-            default:
-                if (date.length === 8) {
-                    let result = moment(date);
+    if (!date) {
+        throw new Error('Date is required.');
+    }
 
-                    if (result.isValid()) {
-                        return result;
-                    }
-                }
+    switch (date.toLowerCase()) {
+        case 'today':
+            return moment();
+        case 'yesterday':
+            return moment().subtract(1, 'days');
+        default: {
+            const result = moment(date, 'YYYYMMDD', true);
+
+            if (result.isValid()) {
+                return result;
+            }
+
+            throw new Error(`Invalid date: ${date}`);
         }
     }
 }
 
 /**
- * Sets time segments to date instance of Moment.js.
- * 
- * @param {date} date Date to attach time parts.
- * @param {string} timeStr String with time to set.
+ * Sets the time of a Moment.js date.
+ *
+ * @param {moment.Moment} date Date to modify.
+ * @param {string} timeStr Time in the configured format.
  */
 function setTime(date, timeStr) {
     if (timeStr && timeStr.length >= 1) {
@@ -86,15 +86,14 @@ function setTime(date, timeStr) {
 }
 
 /**
- * Gets times in milliseconds by start and end date command line parameters.
- * 
- * @returns Object with start and end dates in milliseconds
+ * Gets the start and end timestamps from command line options.
+ *
+ * @param {object} options Command line date and time options.
+ * @returns {{start: number, end: number}} Start and end timestamps in milliseconds.
  */
-function getTimes() {
-    let options = config.options;
-
-    let startDate = getDate(options.startDate);
-    let endDate = getDate(options.endDate);
+function getTimes(options) {
+    const startDate = getDate(options.startDate);
+    const endDate = getDate(options.endDate);
 
     setTime(startDate, options.startTime);
     setTime(endDate, options.endTime);
@@ -103,47 +102,59 @@ function getTimes() {
 }
 
 /**
- * Gets URL to fetch motions by sending HTTP request.
- * 
- * @param {number} startTime Start time in milliseconds.
- * @param {number} endTime End time in milliseconds.
- * @returns String with full URL of motions endpoint.
+ * Builds the URL for fetching motions from an API instance.
+ *
+ * @param {object} instance API instance configuration.
+ * @param {number} startTime Start timestamp in milliseconds.
+ * @param {number} endTime End timestamp in milliseconds.
+ * @returns {string} Full URL of the motions endpoint.
  */
-function getMotionsUrl(startTime, endTime) {
-    let { keys: { date }, queryParams, limit } = motions;
+function getMotionsUrl(instance, startTime, endTime) {
+    const { baseUrl, endpoints } = instance;
+    const { motions } = endpoints;
 
-    let params = new URLSearchParams([
-        ...Object.entries(queryParams || {}),
-        [date, `$gte;${startTime}`],
-        [date, `$lte;${endTime}`],
-        ['limit', limit]
+    const { keys: { date }, queryParams } = motions;
+
+    const params = new URLSearchParams([
+        ...Object.entries(queryParams || {})
     ]);
+
+    if (instance.name === 'legacy') {
+        params.append(date, `$gte;${startTime}`);
+        params.append(date, `$lte;${endTime}`);
+        params.append('limit', motions.limit);
+    }
 
     return `${baseUrl}/${motions.path}?${params.toString()}`;
 }
 
 /**
- * Fetches motions by sending HTTP request.
- * 
- * @param {number} startTime Start time in milliseconds.
- * @param {number} endTime End time in milliseconds.
- * @returns Array with motions and count.
+ * Fetches motion records from an API instance.
+ *
+ * @param {object} instance API instance configuration.
+ * @param {number} startTime Start timestamp in milliseconds.
+ * @param {number} endTime End timestamp in milliseconds.
+ * @returns {Promise<{count: number|null, data: Array}>} Motion count and records.
  */
-async function getMotions(startTime, endTime) {
-    let url = getMotionsUrl(startTime, endTime);
-    let response = await axios.get(url);
+async function getMotions(instance, startTime, endTime) {
+    const { motions } = instance.endpoints;
 
-    return { 
+    const url = getMotionsUrl(instance, startTime, endTime);
+    const response = await axios.get(url);
+
+    const data = response.data[motions.entries];
+
+    return {
         count: motions.count ? response.data[motions.count] : null,
-        data: response.data[motions.entries]
+        data
     };
 }
 
 /**
- * Creates directory by name.
- * 
- * @param {string} name String with target name.
- * @returns String with directory name.
+ * Creates a directory if it does not already exist.
+ *
+ * @param {string} name Name of the directory.
+ * @returns {string|undefined} Directory path or undefined if it already exists.
  */
 function createDirectory(name) {
     let directoryName = `./${name}`;
@@ -156,12 +167,12 @@ function createDirectory(name) {
 }
 
 /**
- * Prepares camera values for ipcamsd.
- * 
- * @param {Array} cameras Array with camera entries.
- * @param {string} key String with key of camera property.
- * @param {string} defaultValue String with default value.
- * @returns Array with firmwares for ipcamsd.
+ * Gets camera property values with a default value if necessary.
+ *
+ * @param {Array<object>} cameras Camera configurations.
+ * @param {string} key Camera property to retrieve.
+ * @param {string} defaultValue Default value if the property is missing.
+ * @returns {Array<string>} Camera property values.
  */
 function getCameraValues(cameras, key, defaultValue) {
     return cameras
@@ -169,10 +180,10 @@ function getCameraValues(cameras, key, defaultValue) {
 }
 
 /**
- * Prepares authentication object for ipcamsd.
- * 
- * @param {Array} cameras Array with camera entries.
- * @returns Object with authentication properties for ipcamsd.
+ * Builds the authentication object required by ipcamsd.
+ *
+ * @param {Array<object>} cameras Camera configurations.
+ * @returns {object} Authentication properties grouped by key.
  */
 function getAuthenticationObject(cameras) {
     const auth = {};
@@ -194,9 +205,9 @@ function getAuthenticationObject(cameras) {
 }
 
 /**
- * Executes command to fetch records with public interface of ipcamsd.
- * 
- * @param {object} dateTime Object with options for ipcamsd.
+ * Executes the ipcamsd fetch command.
+ *
+ * @param {object} options Recording options including target directory and date/time range.
  */
 async function execFetchCommand(options) {
     const { cameras } = ipcamsd;
@@ -207,12 +218,13 @@ async function execFetchCommand(options) {
 }
 
 /**
- * Gets object with motion dates by endpoint keys.
- * 
- * @param {object} motion Object with motion entry.
- * @returns Object with date values of motion.
+ * Gets the start and end dates of a motion record.
+ *
+ * @param {object} motions Motions endpoint configuration.
+ * @param {object} motion Motion record.
+ * @returns {{start: string, end: string|null}} Motion start and end dates.
  */
-function getMotionDates(motion) {
+function getMotionDates(motions, motion) {
     const { keys: { date, endDate } } = motions;
 
     return {
@@ -222,13 +234,15 @@ function getMotionDates(motion) {
 }
 
 /**
- * Downloads captured snapshots of detected motion.
- * 
- * @param {string} directoryName String with name of directory.
- * @param {object} motion Object with motion entry.
- * @returns Returns length of entries or undefined.
+ * Downloads snapshots associated with a motion record.
+ *
+ * @param {object} instance API instance configuration.
+ * @param {string} directoryName Target directory for downloaded snapshots.
+ * @param {object} motion Motion record containing snapshot information.
+ * @returns {Promise<number|undefined>} Number of snapshots or undefined if unsupported.
  */
-async function fetchSnapshots(directoryName, motion) {
+async function fetchSnapshots(instance, directoryName, motion) {
+    const { baseUrl, endpoints: { motions } } = instance;
     const snapshots = motions.snapshots;
 
     if (snapshots) {
@@ -244,12 +258,13 @@ async function fetchSnapshots(directoryName, motion) {
                 const fileNameWithExt = `${fileName}.${snapshots.ext}`;
                 const fullName = path.join(directoryName, fileNameWithExt);
                 const url = `${baseUrl}/${snapshots.getPath(id)}`;
-    
+
                 try {
-                    const { data } = await axios.get(url, { responseType: 'arraybuffer' });
-    
+                    const { data } = await axios.get(url, {
+                        responseType: 'arraybuffer'
+                    });
+
                     fs.writeFileSync(fullName, data);
-        
                     log(`Downloaded file ${fileNameWithExt}`);
                 } catch {
                     log(`Error while fetching file ${fileNameWithExt}`);
@@ -262,11 +277,11 @@ async function fetchSnapshots(directoryName, motion) {
 }
 
 /**
- * 
- * 
- * @param {string} directoryName String with name of directory.
- * @param {moment.Moment} startDate Start date of motion as moment instance.
- * @param {moment.Moment} endDate End date of motion as moment instance.
+ * Fetches and processes video recordings for a given time range.
+ *
+ * @param {string} directoryName Target directory for downloaded recordings.
+ * @param {moment.Moment} startDate Recording start date.
+ * @param {moment.Moment} endDate Recording end date.
  */
 async function fetchVideos(directoryName, startDate, endDate) {
     const options = {
@@ -281,35 +296,52 @@ async function fetchVideos(directoryName, startDate, endDate) {
 }
 
 /**
- * Downloads, transfers and converts recorded videos of detected motion.
- * 
- * @param {object} motion Object with motion entry.
- * @param {number} idx Index of motion entry.
- * @param {number} len Length of motion entries.
+ * Downloads snapshots and video recordings associated with a motion record.
+ *
+ * @param {object} instance API instance configuration.
+ * @param {object} motion Motion record to process.
+ * @param {number} idx Zero-based index of the motion record.
+ * @param {number} len Total number of motion records.
  */
-async function fetchMedia(motion, idx, len) {
-    const dates = getMotionDates(motion);
+async function fetchMedia(instance, motion, idx, len) {
+    const { motions } = instance.endpoints;
+    const dates = getMotionDates(motions, motion);
 
-    let startDate = moment(dates.start);
-    let endDate = dates.end ? moment(dates.end) :
-        moment(dates.start).add(ipcamsd.minutesIfEndDateIsNull, 'minutes');
+    const originalStartDate = moment(dates.start);
 
-    let name = `${startDate.format('YYYYMMDD_HHmmss')}_${endDate.format('HHmmss')}`;
+    const originalEndDate = dates.end
+        ? moment(dates.end)
+        : moment(dates.start).add(ipcamsd.minutesIfEndDateIsNull, 'minutes');
+
+    const name = `${originalStartDate.format('YYYYMMDD_HHmmss')}_${originalEndDate.format('HHmmss')}`;
+
+    const { beforeMinutes, afterMinutes } = motions;
+
+    const startDate = originalStartDate.clone()
+        .subtract(beforeMinutes ?? 0, 'minutes')
+        .startOf('minute');
+
+    const endDate = (
+        afterMinutes !== undefined
+            ? originalStartDate.clone().add(afterMinutes, 'minutes')
+            : originalEndDate.clone()
+    ).startOf('minute');
 
     log('');
-    log(chalk.cyanBright.bold.underline(`${padWithZeros(idx + 1, len)}. ${name}`));
+    log(chalk.cyanBright.bold.underline(
+        `${padWithZeros(idx + 1, len)}. ${name} (${instance.name})`
+    ));
 
-    let directoryName = createDirectory(name);
+    const directoryName = createDirectory(`${instance.name}_${name}`);
 
     if (directoryName) {
         const opts = config.options;
-
         let snaps;
 
-        if (opts.snapshots) {
-            snaps = await fetchSnapshots(directoryName, motion);
+        if (opts.snapshots && motions.snapshots) {
+            snaps = await fetchSnapshots(instance, directoryName, motion);
         }
-        
+
         if (opts.videos) {
             if (snaps) log('');
 
@@ -321,11 +353,24 @@ async function fetchMedia(motion, idx, len) {
 }
 
 /**
- * Gets motions of API and fetches records with public interface of ipcamsd.
+ * Fetches motion records and processes their associated media.
+ *
+ * @param {object} instance API instance configuration.
  */
-async function fetchRecords() {
-    let times = getTimes();
-    let { count, data } = await getMotions(times.start, times.end);
+async function fetchRecords(instance) {
+    let times;
+
+    if (instance.name === 'legacy') {
+        times = getTimes(config.options);
+    }
+
+    let { count, data } = await getMotions(
+        instance,
+        times?.start,
+        times?.end
+    );
+
+    const { motions } = instance.endpoints;
 
     if (Array.isArray(data)) {
         const len = data.length;
@@ -335,24 +380,43 @@ async function fetchRecords() {
         }
 
         if (count !== null) {
-            log(chalk.magentaBright(`${count} motion${count > 1 ? 's' : ''} found.`));
+            log(chalk.magentaBright(
+                `${count} motion${count === 1 ? '' : 's'} found.`
+            ));
         }
 
         for (let i = 0; i < len; i++) {
-            const motion = data[i];
-
-            await fetchMedia(motion, i, len);
+            await fetchMedia(instance, data[i], i, len);
         }
     }
 }
 
 /**
- * Processes parameters and executes main command.
- * 
- * @param {object} options Object with options of command line interface.
+ * Processes command line options and executes the selected API instance.
+ *
+ * @param {object} options Command line options including instance, date/time range and media settings.
  */
 export async function process(options) {
     config.options = options;
 
-    await fetchRecords();
+    const instance = restApi.instances.find(
+        instance => instance.name === options.instance
+    );
+
+    if (!instance) {
+        throw new Error(`Unknown API instance: ${options.instance}`);
+    }
+
+    log('');
+    log(chalk.yellow.bold(`Processing endpoint: ${instance.name}`));
+
+    try {
+        await fetchRecords(instance);
+    } catch (error) {
+        log(chalk.red(
+            `Error processing endpoint ${instance.name}: ${error.message}`
+        ));
+
+        nodeProcess.exitCode = 1;
+    }
 }
